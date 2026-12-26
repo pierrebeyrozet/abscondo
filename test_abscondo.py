@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -109,6 +110,42 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual((self.tmp / 'assets' / 'proj' / 'a.py').read_text(), 'print("a")\n')
         self.assertEqual((self.tmp / 'assets' / 'proj' / 'sub' / 'b.py').read_text(), 'x = 1')
         self.assertFalse((self.tmp / 'assets' / 'proj' / 'notes.txt').exists())
+
+    def test_notebook_outputs_stripped(self):
+        work = self.tmp / 'proj'
+        work.mkdir()
+        notebook = {
+            'cells': [
+                {
+                    'cell_type': 'code',
+                    'execution_count': 3,
+                    'metadata': {},
+                    'outputs': [{'output_type': 'stream', 'name': 'stdout',
+                                 'text': ['HUGE OUTPUT\n']}],
+                    'source': ['print(1)'],
+                },
+                {'cell_type': 'markdown', 'metadata': {}, 'source': ['# title']},
+            ],
+            'metadata': {},
+            'nbformat': 4,
+            'nbformat_minor': 5,
+        }
+        (work / 'notebook.ipynb').write_text(json.dumps(notebook))
+
+        fh = FileHandler(str(self.carrier), str(work), '.ipynb', passphrase=PASSPHRASE)
+        payload = fh.build_payload().decode('utf-8')
+        self.assertNotIn('HUGE OUTPUT', payload)
+
+        fh.create_carrier_copy()
+        fh.add_payload(fh.encrypter.encrypt(fh.build_payload()))
+        reader = FileHandler(str(fh.copy_of_file), passphrase=PASSPHRASE)
+        text = reader.encrypter.decrypt(reader.read_payload()).decode('utf-8')
+        reader.reconstruct_payload(text, 'proj')
+
+        recovered = json.loads((self.tmp / 'assets' / 'proj' / 'notebook.ipynb').read_text())
+        self.assertEqual(recovered['cells'][0]['outputs'], [])
+        self.assertIsNone(recovered['cells'][0]['execution_count'])
+        self.assertEqual(recovered['cells'][1]['source'], ['# title'])
 
     def test_path_with_spaces(self):
         work = self.tmp / 'my proj'

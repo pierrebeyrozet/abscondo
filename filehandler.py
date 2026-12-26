@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import shutil
@@ -17,6 +18,41 @@ _FILE_BLOCK_RE = re.compile(
     r'\n#  ------- END OF FILE (?P=path) -------\n',
     re.DOTALL,
 )
+
+
+def strip_notebook(text: str) -> str:
+    """Drop cell outputs and execution counts from a .ipynb before packing.
+
+    Notebook outputs (streamed text, images, tables) are usually the bulk of a
+    notebook and aren't needed to reproduce the code. Anything that isn't a
+    parseable notebook is returned unchanged.
+    """
+    try:
+        notebook = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+
+    if not isinstance(notebook, dict):
+        return text
+    cells = notebook.get('cells')
+    if not isinstance(cells, list):
+        return text
+
+    changed = False
+    for cell in cells:
+        if not isinstance(cell, dict) or cell.get('cell_type') != 'code':
+            continue
+        if cell.get('outputs'):
+            cell['outputs'] = []
+            changed = True
+        if cell.get('execution_count') is not None:
+            cell['execution_count'] = None
+            changed = True
+
+    if not changed:
+        return text
+
+    return json.dumps(notebook, ensure_ascii=False, separators=(',', ':'))
 
 
 class FileHandler:
@@ -93,6 +129,9 @@ class FileHandler:
                         file_text = f.read().decode('utf-8')
                 except UnicodeDecodeError as exc:
                     raise ValueError(f'{file_full_name} is not valid UTF-8') from exc
+
+                if ext == '.ipynb':
+                    file_text = strip_notebook(file_text)
 
                 chunks.append(START_MARKER.format(path=rel_path))
                 chunks.append(file_text)
