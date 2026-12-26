@@ -27,8 +27,8 @@ if __name__ == '__main__':
     config.read('config.ini')
 
     try:
-        #process_1(config)
-        process_2(config)
+        process_1(config)
+        #process_2(config)
     except (AuthenticationError, ValueError, RuntimeError) as exc:
         print(f'error: {exc}', file=sys.stderr)
         sys.exit(1)

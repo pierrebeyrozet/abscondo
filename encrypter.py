@@ -6,6 +6,8 @@ from pathlib import Path
 
 from Crypto.Cipher import AES
 
+from compression import compress, decompress
+
 try:
     from dotenv import load_dotenv
 except ImportError:  # dotenv is optional; env var / prompt still work without it
@@ -13,24 +15,25 @@ except ImportError:  # dotenv is optional; env var / prompt still work without i
 
 _ENV_FILE = Path(__file__).resolve().parent / '.env'
 
-# --- Container format (version 1) ---------------------------------------
+# --- Container format (version 2) ---------------------------------------
 #   off  size  field
 #   0    4     magic      b'ABSC'
-#   4    1     version    0x01
-#   5    16    salt       (scrypt)
-#   21   12    nonce      (GCM)
-#   33   4     ct_len     (big-endian uint32)
-#   37   N     ciphertext
-#   37+N 16    GCM tag
+#   4    1     version    0x02
+#   5    1     comp       compression method (0 = none, 1 = zlib)
+#   6    16    salt       (scrypt)
+#   22   12    nonce      (GCM)
+#   34   4     ct_len     (big-endian uint32)
+#   38   N     ciphertext
+#   38+N 16    GCM tag
 #
 # The header (magic..ct_len) is fed to GCM as associated data, so tampering
-# with it is detected too.
+# with any header field - including the compression method - is detected.
 MAGIC = b'ABSC'
-VERSION = 1
+VERSION = 2
 SALT_LEN = 16
 NONCE_LEN = 12
 TAG_LEN = 16
-HEADER_LEN = 4 + 1 + SALT_LEN + NONCE_LEN + 4  # 37
+HEADER_LEN = 4 + 1 + 1 + SALT_LEN + NONCE_LEN + 4  # 38
 
 # scrypt parameters: N=2**14, r=8, p=1 (~16 MiB, ~0.1s). Interactive-grade.
 SCRYPT_N = 2 ** 14
@@ -78,15 +81,17 @@ class Encrypter:
         self.passphrase = passphrase
 
     def encrypt(self, payload: bytes) -> bytes:
+        method, data = compress(payload)
+
         salt = os.urandom(SALT_LEN)
         nonce = os.urandom(NONCE_LEN)
         key = _derive_key(self.passphrase, salt)
 
-        header = MAGIC + bytes([VERSION]) + salt + nonce + struct.pack('>I', len(payload))
+        header = MAGIC + bytes([VERSION, method]) + salt + nonce + struct.pack('>I', len(data))
 
         cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
         cipher.update(header)
-        ciphertext, tag = cipher.encrypt_and_digest(payload)
+        ciphertext, tag = cipher.encrypt_and_digest(data)
         return header + ciphertext + tag
 
     def decrypt(self, container: bytes) -> bytes:
@@ -100,8 +105,9 @@ class Encrypter:
         if version != VERSION:
             raise AuthenticationError(f'unsupported container version {version}')
 
-        salt = container[5:5 + SALT_LEN]
-        nonce_start = 5 + SALT_LEN
+        method = container[5]
+        salt = container[6:6 + SALT_LEN]
+        nonce_start = 6 + SALT_LEN
         nonce = container[nonce_start:nonce_start + NONCE_LEN]
         len_start = nonce_start + NONCE_LEN
         (ct_len,) = struct.unpack('>I', container[len_start:len_start + 4])
@@ -117,6 +123,8 @@ class Encrypter:
         cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
         cipher.update(header)
         try:
-            return cipher.decrypt_and_verify(ciphertext, tag)
+            data = cipher.decrypt_and_verify(ciphertext, tag)
         except ValueError as exc:
             raise AuthenticationError('wrong passphrase or corrupted container') from exc
+
+        return decompress(method, data)

@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from compression import COMPRESSION_NONE, COMPRESSION_ZLIB
 from encrypter import Encrypter, AuthenticationError
 from filehandler import FileHandler
 
@@ -45,6 +46,28 @@ class CryptoTest(unittest.TestCase):
         c = e.encrypt(b'secret')
         with self.assertRaises(AuthenticationError):
             e.decrypt(c[:-3])
+
+    def test_compressible_payload_is_compressed(self):
+        e = Encrypter(PASSPHRASE)
+        msg = b'A' * 10000
+        c = e.encrypt(msg)
+        self.assertEqual(c[5], COMPRESSION_ZLIB)     # method byte in the header
+        self.assertLess(len(c), len(msg))            # smaller, header+tag included
+        self.assertEqual(e.decrypt(c), msg)
+
+    def test_incompressible_payload_stored_uncompressed(self):
+        e = Encrypter(PASSPHRASE)
+        msg = os.urandom(64)                         # random data won't shrink
+        c = e.encrypt(msg)
+        self.assertEqual(c[5], COMPRESSION_NONE)
+        self.assertEqual(e.decrypt(c), msg)
+
+    def test_unknown_version_rejected(self):
+        e = Encrypter(PASSPHRASE)
+        c = bytearray(e.encrypt(b'x'))
+        c[4] = 1                                     # pretend it's v1
+        with self.assertRaises(AuthenticationError):
+            e.decrypt(bytes(c))
 
 
 class PayloadTest(unittest.TestCase):
