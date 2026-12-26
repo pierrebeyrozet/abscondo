@@ -1,5 +1,7 @@
 from filehandler import FileHandler
+from encrypter import AuthenticationError
 import configparser
+import sys
 
 
 def process_1(cfg):
@@ -24,5 +26,9 @@ if __name__ == '__main__':
     config = configparser.RawConfigParser()
     config.read('config.ini')
 
-    # process_1(config)
-    process_2(config)
+    try:
+        # process_1(config)
+        process_2(config)
+    except (AuthenticationError, ValueError, RuntimeError) as exc:
+        print(f'error: {exc}', file=sys.stderr)
+        sys.exit(1)
