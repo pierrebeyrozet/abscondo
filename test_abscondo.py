@@ -1,0 +1,124 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+from encrypter import Encrypter, AuthenticationError
+from filehandler import FileHandler
+
+PASSPHRASE = 'test-passphrase'
+
+
+def make_tree(root):
+    (root / 'sub').mkdir(parents=True)
+    (root / 'a.py').write_text('print("a")\n')
+    (root / 'sub' / 'b.py').write_text('x = 1')          # no trailing newline
+    (root / 'notes.txt').write_text('ignore me\n')
+    (root / 'nb.ipynb').write_text('{"cells": []}\n')
+    checkpoints = root / '.ipynb_checkpoints'
+    checkpoints.mkdir()
+    (checkpoints / 'nb-checkpoint.ipynb').write_text('{"cells": []}\n')
+
+
+class CryptoTest(unittest.TestCase):
+    def test_roundtrip(self):
+        e = Encrypter(PASSPHRASE)
+        msg = b'hello world' * 50
+        c = e.encrypt(msg)
+        self.assertEqual(c[:4], b'ABSC')
+        self.assertEqual(e.decrypt(c), msg)
+
+    def test_wrong_passphrase_rejected(self):
+        c = Encrypter(PASSPHRASE).encrypt(b'secret')
+        with self.assertRaises(AuthenticationError):
+            Encrypter('nope').decrypt(c)
+
+    def test_tamper_rejected(self):
+        e = Encrypter(PASSPHRASE)
+        c = bytearray(e.encrypt(b'secret'))
+        c[-1] ^= 0x01
+        with self.assertRaises(AuthenticationError):
+            e.decrypt(bytes(c))
+
+    def test_truncated_rejected(self):
+        e = Encrypter(PASSPHRASE)
+        c = e.encrypt(b'secret')
+        with self.assertRaises(AuthenticationError):
+            e.decrypt(c[:-3])
+
+
+class PayloadTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.carrier = self.tmp / 'carrier.pdf'
+        self.carrier.write_bytes(b'%PDF-1.4\nfake\n%%EOF\n')
+        self._cwd = os.getcwd()
+        os.chdir(self.tmp)  # reconstruct_payload writes under ./assets
+
+    def tearDown(self):
+        os.chdir(self._cwd)
+        self._tmp.cleanup()
+
+    def test_build_payload_filters(self):
+        work = self.tmp / 'proj'
+        make_tree(work)
+        fh = FileHandler(str(self.carrier), str(work), '.py,.ipynb', passphrase=PASSPHRASE)
+        payload = fh.build_payload().decode('utf-8')
+        self.assertIn('a.py', payload)
+        self.assertIn('sub/b.py', payload)
+        self.assertIn('nb.ipynb', payload)
+        self.assertNotIn('notes.txt', payload)
+        self.assertNotIn('nb-checkpoint.ipynb', payload)
+
+    def test_full_roundtrip(self):
+        work = self.tmp / 'proj'
+        make_tree(work)
+
+        fh = FileHandler(str(self.carrier), str(work), '.py', passphrase=PASSPHRASE)
+        fh.create_carrier_copy()
+        fh.add_payload(fh.encrypter.encrypt(fh.build_payload()))
+
+        reader = FileHandler(str(fh.copy_of_file), passphrase=PASSPHRASE)
+        plaintext = reader.encrypter.decrypt(reader.read_payload()).decode('utf-8')
+        reader.reconstruct_payload(plaintext, 'proj')
+
+        self.assertEqual((self.tmp / 'assets' / 'proj' / 'a.py').read_text(), 'print("a")\n')
+        self.assertEqual((self.tmp / 'assets' / 'proj' / 'sub' / 'b.py').read_text(), 'x = 1')
+        self.assertFalse((self.tmp / 'assets' / 'proj' / 'notes.txt').exists())
+
+    def test_path_with_spaces(self):
+        work = self.tmp / 'my proj'
+        (work / 'some dir').mkdir(parents=True)
+        (work / 'some dir' / 'file name.py').write_text('y = 2\n')
+
+        fh = FileHandler(str(self.carrier), str(work), '.py', passphrase=PASSPHRASE)
+        fh.create_carrier_copy()
+        fh.add_payload(fh.encrypter.encrypt(fh.build_payload()))
+
+        reader = FileHandler(str(fh.copy_of_file), passphrase=PASSPHRASE)
+        text = reader.encrypter.decrypt(reader.read_payload()).decode('utf-8')
+        reader.reconstruct_payload(text, 'my proj')
+
+        out = self.tmp / 'assets' / 'my proj' / 'some dir' / 'file name.py'
+        self.assertEqual(out.read_text(), 'y = 2\n')
+
+    def test_read_payload_without_trailer(self):
+        bogus = self.tmp / 'plain.pdf'
+        bogus.write_bytes(b'%PDF-1.4\nno payload here\n%%EOF\n')
+        fh = FileHandler(str(bogus), passphrase=PASSPHRASE)
+        with self.assertRaises(ValueError):
+            fh.read_payload()
+
+    def test_carrier_in_loaded_dir_rejected(self):
+        loaded = self.tmp / 'loaded'
+        loaded.mkdir()
+        p = loaded / 'x.pdf'
+        p.write_bytes(b'%PDF-1.4\n%%EOF\n')
+        fh = FileHandler(str(p), passphrase=PASSPHRASE)
+        with self.assertRaises(ValueError):
+            fh.create_carrier_copy()
+
+
+if __name__ == '__main__':
+    unittest.main()
