@@ -7,6 +7,12 @@ from pathlib import Path, PurePosixPath
 
 from encrypter import Encrypter, resolve_passphrase
 
+# Trailer frame: <payload><TRAILER_TAG><20-digit length>. Written after the
+# payload; read back by searching from the end so trailing bytes (e.g. a
+# newline a mail system appends) don't break extraction.
+TRAILER_TAG = b'__ABS_TRAILER__'
+TRAILER_LEN_DIGITS = 20
+
 
 def strip_notebook(text: str) -> str:
     """Drop cell outputs and execution counts from a .ipynb before packing.
@@ -47,7 +53,6 @@ class FileHandler:
     def __init__(self, carrier_file, directory_to_encrypt='', extensions='.py', passphrase=None):
         self.source_file = carrier_file
         self.copy_of_file = ''
-        self.size_byte_len = 32
         self.dir_to_encrypt = directory_to_encrypt
         self.encrypter = Encrypter(passphrase if passphrase is not None else resolve_passphrase())
         self.file_extensions = [ext.strip().lower() for ext in extensions.split(',') if ext.strip()]
@@ -70,31 +75,34 @@ class FileHandler:
     def add_payload(self, payload: bytes):
         if not self.copy_of_file:
             raise RuntimeError('create_carrier_copy() must be called before add_payload()')
-        length_field = str(len(payload)).ljust(self.size_byte_len).encode('utf-8')
+        length_field = f'{len(payload):0{TRAILER_LEN_DIGITS}d}'.encode('ascii')
         with open(self.copy_of_file, 'ab') as f:
             f.write(payload)
+            f.write(TRAILER_TAG)
             f.write(length_field)
 
     def read_payload(self) -> bytes:
         with open(self.source_file, 'rb') as f:
             content = f.read()
 
-        if len(content) <= self.size_byte_len:
-            raise ValueError('file is too small to contain a payload')
+        tag_pos = content.rfind(TRAILER_TAG)
+        if tag_pos == -1:
+            raise ValueError('no payload found: missing trailer')
 
-        length_field = content[-self.size_byte_len:]
-        try:
-            payload_len = int(length_field.decode('utf-8'))
-        except (UnicodeDecodeError, ValueError) as exc:
-            raise ValueError('no payload found: missing length trailer') from exc
+        len_start = tag_pos + len(TRAILER_TAG)
+        length_field = content[len_start:len_start + TRAILER_LEN_DIGITS]
+        if len(length_field) != TRAILER_LEN_DIGITS or not length_field.isdigit():
+            raise ValueError('no payload found: malformed trailer')
 
-        max_len = len(content) - self.size_byte_len
-        if payload_len <= 0 or payload_len > max_len:
+        payload_len = int(length_field)
+        payload_end = tag_pos
+        payload_start = payload_end - payload_len
+        if payload_start < 0:
             raise ValueError(
                 f'no payload found: length trailer ({payload_len}) is inconsistent with file size'
             )
 
-        return content[-(payload_len + self.size_byte_len):-self.size_byte_len]
+        return content[payload_start:payload_end]
 
     # --- payload build / reconstruct ---------------------------------------
     def build_payload(self) -> bytes:
