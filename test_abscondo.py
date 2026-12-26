@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import app as app_module
 from compression import COMPRESSION_NONE, COMPRESSION_ZLIB
 from encrypter import Encrypter, AuthenticationError
 from filehandler import FileHandler
@@ -190,6 +191,24 @@ class PayloadTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             FileHandler.reconstruct_payload(buffer.getvalue(), 'proj')
 
+    def test_read_payload_tolerates_trailing_bytes(self):
+        work = self.tmp / 'proj'
+        work.mkdir()
+        (work / 'a.py').write_text('print(1)\n')
+
+        fh = FileHandler(str(self.carrier), str(work), '.py', passphrase=PASSPHRASE)
+        fh.create_carrier_copy()
+        fh.add_payload(fh.encrypter.encrypt(fh.build_payload()))
+
+        # simulate a mail system appending junk after the attachment
+        with open(fh.copy_of_file, 'ab') as f:
+            f.write(b'\r\n-- appended by mail server --\r\n')
+
+        reader = FileHandler(str(fh.copy_of_file), passphrase=PASSPHRASE)
+        payload = reader.encrypter.decrypt(reader.read_payload())
+        reader.reconstruct_payload(payload, 'proj')
+        self.assertEqual((self.tmp / 'assets' / 'proj' / 'a.py').read_text(), 'print(1)\n')
+
     def test_read_payload_without_trailer(self):
         bogus = self.tmp / 'plain.pdf'
         bogus.write_bytes(b'%PDF-1.4\nno payload here\n%%EOF\n')
@@ -205,6 +224,42 @@ class PayloadTest(unittest.TestCase):
         fh = FileHandler(str(p), passphrase=PASSPHRASE)
         with self.assertRaises(ValueError):
             fh.create_carrier_copy()
+
+
+class CliTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self._cwd = os.getcwd()
+        os.chdir(self.tmp)
+        self._old_env = os.environ.get('ABSCONDO_PASSPHRASE')
+        os.environ['ABSCONDO_PASSPHRASE'] = PASSPHRASE
+
+        (self.tmp / 'src').mkdir()
+        (self.tmp / 'src' / 'a.py').write_text('print(1)\n')
+        (self.tmp / 'carrier.pdf').write_bytes(b'%PDF-1.4\n%%EOF\n')
+        self.config = self.tmp / 'config.ini'
+        self.config.write_text(
+            '[DEFAULT]\n'
+            f'CARRIER_FILE_PATH = {self.tmp / "carrier.pdf"}\n'
+            f'DIRECTORY_TO_LOAD = {self.tmp / "src"}\n'
+            'PROJECT_NAME = proj\n'
+            'EXTENSIONS = .py\n'
+        )
+
+    def tearDown(self):
+        if self._old_env is None:
+            os.environ.pop('ABSCONDO_PASSPHRASE', None)
+        else:
+            os.environ['ABSCONDO_PASSPHRASE'] = self._old_env
+        os.chdir(self._cwd)
+        self._tmp.cleanup()
+
+    def test_pack_then_unpack(self):
+        self.assertEqual(app_module.main(['pack', '--config', str(self.config)]), 0)
+        self.assertTrue((self.tmp / 'loaded' / 'carrier.pdf').exists())
+        self.assertEqual(app_module.main(['unpack', '--config', str(self.config)]), 0)
+        self.assertEqual((self.tmp / 'assets' / 'proj' / 'a.py').read_text(), 'print(1)\n')
 
 
 if __name__ == '__main__':
