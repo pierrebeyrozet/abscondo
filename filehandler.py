@@ -1,23 +1,11 @@
+import io
 import json
 import os
-import re
 import shutil
+import tarfile
 from pathlib import Path, PurePosixPath
 
 from encrypter import Encrypter, resolve_passphrase
-
-START_MARKER = '#  ------- START OF FILE {path} -------\n'
-END_MARKER = '\n#  ------- END OF FILE {path} -------\n'
-
-# Matches a whole file block. Paths may contain spaces (the old parser split on
-# the first space, which broke on any path with one); START and END must agree
-# on the path via the backreference.
-_FILE_BLOCK_RE = re.compile(
-    r'#  ------- START OF FILE (?P<path>.+?) -------\n'
-    r'(?P<body>.*?)'
-    r'\n#  ------- END OF FILE (?P=path) -------\n',
-    re.DOTALL,
-)
 
 
 def strip_notebook(text: str) -> str:
@@ -113,45 +101,62 @@ class FileHandler:
         if not os.path.isdir(self.dir_to_encrypt):
             raise ValueError(f'not a directory: {self.dir_to_encrypt}')
 
-        chunks = []
-        for root, dirs, files in os.walk(self.dir_to_encrypt):
-            dirs.sort()
-            for file in sorted(files):
-                ext = os.path.splitext(file)[-1].lower()
-                if ext not in self.file_extensions or '-checkpoint.ipynb' in file:
-                    continue
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode='w') as tar:
+            for root, dirs, files in os.walk(self.dir_to_encrypt):
+                dirs.sort()
+                for file in sorted(files):
+                    ext = os.path.splitext(file)[-1].lower()
+                    if ext not in self.file_extensions or '-checkpoint.ipynb' in file:
+                        continue
 
-                file_full_name = os.path.join(root, file)
-                rel_path = Path(os.path.relpath(file_full_name, self.dir_to_encrypt)).as_posix()
+                    file_full_name = os.path.join(root, file)
+                    rel_path = Path(os.path.relpath(file_full_name, self.dir_to_encrypt)).as_posix()
 
-                try:
                     with open(file_full_name, 'rb') as f:
-                        file_text = f.read().decode('utf-8')
-                except UnicodeDecodeError as exc:
-                    raise ValueError(f'{file_full_name} is not valid UTF-8') from exc
+                        data = f.read()
 
-                if ext == '.ipynb':
-                    file_text = strip_notebook(file_text)
+                    if ext == '.ipynb':
+                        try:
+                            text = data.decode('utf-8')
+                        except UnicodeDecodeError as exc:
+                            raise ValueError(f'{file_full_name} is not valid UTF-8') from exc
+                        data = strip_notebook(text).encode('utf-8')
 
-                chunks.append(START_MARKER.format(path=rel_path))
-                chunks.append(file_text)
-                chunks.append(END_MARKER.format(path=rel_path))
+                    # deterministic entry: fixed mtime/mode so the payload is stable
+                    info = tarfile.TarInfo(name=rel_path)
+                    info.size = len(data)
+                    info.mtime = 0
+                    info.mode = 0o644
+                    tar.addfile(info, io.BytesIO(data))
 
-        return ''.join(chunks).encode('utf-8')
+        return buffer.getvalue()
 
     @staticmethod
-    def reconstruct_payload(payload: str, root_name: str, base_dir='assets'):
-        matches = list(_FILE_BLOCK_RE.finditer(payload))
-        if not matches:
-            raise ValueError('payload contains no file blocks')
+    def reconstruct_payload(payload: bytes, root_name: str, base_dir='assets'):
+        out_root = Path(base_dir).joinpath(root_name).resolve()
 
-        out_root = Path(base_dir) / root_name
-        for match in matches:
-            rel_path = PurePosixPath(match.group('path'))
-            if rel_path.is_absolute() or '..' in rel_path.parts:
-                raise ValueError(f'refusing unsafe path in payload: {rel_path}')
+        try:
+            with tarfile.open(fileobj=io.BytesIO(payload), mode='r') as tar:
+                members = tar.getmembers()
+                if not members:
+                    raise ValueError('payload contains no files')
 
-            new_f_path = out_root.joinpath(*rel_path.parts)
-            new_f_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(new_f_path, 'w', encoding='utf-8', newline='') as f:
-                f.write(match.group('body'))
+                for member in members:
+                    if not member.isfile():
+                        raise ValueError(f'refusing non-regular tar entry: {member.name}')
+
+                    rel_path = PurePosixPath(member.name)
+                    if rel_path.is_absolute() or '..' in rel_path.parts:
+                        raise ValueError(f'refusing unsafe path in payload: {member.name}')
+
+                    target = out_root.joinpath(*rel_path.parts)
+                    if not target.resolve().is_relative_to(out_root):
+                        raise ValueError(f'refusing unsafe path in payload: {member.name}')
+
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    source = tar.extractfile(member)
+                    with open(target, 'wb') as f:
+                        f.write(source.read())
+        except tarfile.TarError as exc:
+            raise ValueError(f'payload is not a valid tar archive: {exc}') from exc

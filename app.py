@@ -18,7 +18,7 @@ def process_2(cfg):
     fh = FileHandler(cfg.get('DEFAULT', 'CARRIER_FILE_WITH_PAYLOAD'))
     payl = fh.read_payload()
     decrypt_payl = fh.encrypter.decrypt(payl)
-    fh.reconstruct_payload(decrypt_payl.decode('utf-8'),
+    fh.reconstruct_payload(decrypt_payl,
                            cfg.get('DEFAULT', 'PROJECT_NAME'))
 
 

@@ -1,5 +1,7 @@
+import io
 import json
 import os
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -88,12 +90,12 @@ class PayloadTest(unittest.TestCase):
         work = self.tmp / 'proj'
         make_tree(work)
         fh = FileHandler(str(self.carrier), str(work), '.py,.ipynb', passphrase=PASSPHRASE)
-        payload = fh.build_payload().decode('utf-8')
-        self.assertIn('a.py', payload)
-        self.assertIn('sub/b.py', payload)
-        self.assertIn('nb.ipynb', payload)
-        self.assertNotIn('notes.txt', payload)
-        self.assertNotIn('nb-checkpoint.ipynb', payload)
+        payload = fh.build_payload()
+        self.assertIn(b'a.py', payload)
+        self.assertIn(b'sub/b.py', payload)
+        self.assertIn(b'nb.ipynb', payload)
+        self.assertNotIn(b'notes.txt', payload)
+        self.assertNotIn(b'nb-checkpoint.ipynb', payload)
 
     def test_full_roundtrip(self):
         work = self.tmp / 'proj'
@@ -104,8 +106,8 @@ class PayloadTest(unittest.TestCase):
         fh.add_payload(fh.encrypter.encrypt(fh.build_payload()))
 
         reader = FileHandler(str(fh.copy_of_file), passphrase=PASSPHRASE)
-        plaintext = reader.encrypter.decrypt(reader.read_payload()).decode('utf-8')
-        reader.reconstruct_payload(plaintext, 'proj')
+        payload = reader.encrypter.decrypt(reader.read_payload())
+        reader.reconstruct_payload(payload, 'proj')
 
         self.assertEqual((self.tmp / 'assets' / 'proj' / 'a.py').read_text(), 'print("a")\n')
         self.assertEqual((self.tmp / 'assets' / 'proj' / 'sub' / 'b.py').read_text(), 'x = 1')
@@ -133,13 +135,13 @@ class PayloadTest(unittest.TestCase):
         (work / 'notebook.ipynb').write_text(json.dumps(notebook))
 
         fh = FileHandler(str(self.carrier), str(work), '.ipynb', passphrase=PASSPHRASE)
-        payload = fh.build_payload().decode('utf-8')
-        self.assertNotIn('HUGE OUTPUT', payload)
+        payload = fh.build_payload()
+        self.assertNotIn(b'HUGE OUTPUT', payload)
 
         fh.create_carrier_copy()
         fh.add_payload(fh.encrypter.encrypt(fh.build_payload()))
         reader = FileHandler(str(fh.copy_of_file), passphrase=PASSPHRASE)
-        text = reader.encrypter.decrypt(reader.read_payload()).decode('utf-8')
+        text = reader.encrypter.decrypt(reader.read_payload())
         reader.reconstruct_payload(text, 'proj')
 
         recovered = json.loads((self.tmp / 'assets' / 'proj' / 'notebook.ipynb').read_text())
@@ -157,11 +159,36 @@ class PayloadTest(unittest.TestCase):
         fh.add_payload(fh.encrypter.encrypt(fh.build_payload()))
 
         reader = FileHandler(str(fh.copy_of_file), passphrase=PASSPHRASE)
-        text = reader.encrypter.decrypt(reader.read_payload()).decode('utf-8')
+        text = reader.encrypter.decrypt(reader.read_payload())
         reader.reconstruct_payload(text, 'my proj')
 
         out = self.tmp / 'assets' / 'my proj' / 'some dir' / 'file name.py'
         self.assertEqual(out.read_text(), 'y = 2\n')
+
+    def test_binary_file_roundtrip(self):
+        work = self.tmp / 'proj'
+        work.mkdir()
+        blob = bytes(range(256)) * 8
+        (work / 'data.bin').write_bytes(blob)
+
+        fh = FileHandler(str(self.carrier), str(work), '.bin', passphrase=PASSPHRASE)
+        fh.create_carrier_copy()
+        fh.add_payload(fh.encrypter.encrypt(fh.build_payload()))
+
+        reader = FileHandler(str(fh.copy_of_file), passphrase=PASSPHRASE)
+        reader.reconstruct_payload(reader.encrypter.decrypt(reader.read_payload()), 'proj')
+
+        self.assertEqual((self.tmp / 'assets' / 'proj' / 'data.bin').read_bytes(), blob)
+
+    def test_reconstruct_rejects_traversal(self):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode='w') as tar:
+            data = b'evil'
+            info = tarfile.TarInfo(name='../evil.txt')
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        with self.assertRaises(ValueError):
+            FileHandler.reconstruct_payload(buffer.getvalue(), 'proj')
 
     def test_read_payload_without_trailer(self):
         bogus = self.tmp / 'plain.pdf'
