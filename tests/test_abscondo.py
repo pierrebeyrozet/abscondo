@@ -6,10 +6,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import app as app_module
-from compression import COMPRESSION_NONE, COMPRESSION_ZLIB
-from encrypter import Encrypter, AuthenticationError
-from filehandler import FileHandler
+from abscondo.cli import main as cli_main
+from abscondo.compression import COMPRESSION_NONE, COMPRESSION_ZLIB
+from abscondo.encrypter import Encrypter, AuthenticationError
+from abscondo.filehandler import FileHandler
 
 PASSPHRASE = 'test-passphrase'
 
@@ -256,9 +256,9 @@ class CliTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_pack_then_unpack(self):
-        self.assertEqual(app_module.main(['pack', '--config', str(self.config)]), 0)
+        self.assertEqual(cli_main(['pack', '--config', str(self.config)]), 0)
         self.assertTrue((self.tmp / 'loaded' / 'carrier.pdf').exists())
-        self.assertEqual(app_module.main(['unpack', '--config', str(self.config)]), 0)
+        self.assertEqual(cli_main(['unpack', '--config', str(self.config)]), 0)
         self.assertEqual((self.tmp / 'assets' / 'proj' / 'a.py').read_text(), 'print(1)\n')
 
 

@@ -6,14 +6,15 @@ from pathlib import Path
 
 from Crypto.Cipher import AES
 
-from compression import compress, decompress
+from .compression import compress, decompress
 
 try:
     from dotenv import load_dotenv
 except ImportError:  # dotenv is optional; env var / prompt still work without it
     load_dotenv = None
 
-_ENV_FILE = Path(__file__).resolve().parent / '.env'
+# .env lives at the project root, one level above the package
+_ENV_FILE = Path(__file__).resolve().parent.parent / '.env'
 
 # --- Container format (version 2) ---------------------------------------
 #   off  size  field

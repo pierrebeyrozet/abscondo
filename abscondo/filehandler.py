@@ -5,7 +5,7 @@ import shutil
 import tarfile
 from pathlib import Path, PurePosixPath
 
-from encrypter import Encrypter, resolve_passphrase
+from .encrypter import Encrypter, resolve_passphrase
 
 # Trailer frame: <payload><TRAILER_TAG><20-digit length>. Written after the
 # payload; read back by searching from the end so trailing bytes (e.g. a

@@ -47,6 +47,9 @@ python app.py pack
 python app.py unpack
 ```
 
+`app.py` is a thin entry point; the same CLI is available as
+`python -m abscondo pack|unpack`.
+
 Both commands read `config.ini` by default. Options:
 
 ```bash
@@ -65,6 +68,20 @@ you don't need to track the loaded path separately.
 | `DIRECTORY_TO_LOAD` | Directory whose files are packed. |
 | `PROJECT_NAME` | Output folder name under `assets/`. |
 | `EXTENSIONS` | Comma-separated extensions to include (`.py,.ipynb`). |
+
+## Project layout
+
+```
+app.py                # thin entry point: `python app.py pack|unpack`
+abscondo/             # the package
+    cli.py            # argparse CLI (also `python -m abscondo`)
+    encrypter.py      # AES-GCM container + scrypt key derivation
+    filehandler.py    # carrier copy, trailer framing, tar build/extract
+    compression.py    # zlib helpers
+tests/                # unittest suite
+config.ini
+requirements.txt
+```
 
 ## Container format (version 2)
 
@@ -113,7 +130,7 @@ bytes (for example a newline a mail system appends) don't break extraction.
 ## Tests
 
 ```bash
-python test_abscondo.py -v
+python -m unittest discover -s tests -v
 ```
 
 ## Security notes
