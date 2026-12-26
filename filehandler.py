@@ -101,12 +101,12 @@ class FileHandler:
         return ''.join(chunks).encode('utf-8')
 
     @staticmethod
-    def reconstruct_payload(payload: str, root_name: str):
+    def reconstruct_payload(payload: str, root_name: str, base_dir='assets'):
         matches = list(_FILE_BLOCK_RE.finditer(payload))
         if not matches:
             raise ValueError('payload contains no file blocks')
 
-        out_root = Path('assets') / root_name
+        out_root = Path(base_dir) / root_name
         for match in matches:
             rel_path = PurePosixPath(match.group('path'))
             if rel_path.is_absolute() or '..' in rel_path.parts:

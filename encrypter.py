@@ -2,8 +2,16 @@ import hashlib
 import os
 import struct
 from getpass import getpass
+from pathlib import Path
 
 from Crypto.Cipher import AES
+
+try:
+    from dotenv import load_dotenv
+except ImportError:  # dotenv is optional; env var / prompt still work without it
+    load_dotenv = None
+
+_ENV_FILE = Path(__file__).resolve().parent / '.env'
 
 # --- Container format (version 1) ---------------------------------------
 #   off  size  field
@@ -39,7 +47,14 @@ class AuthenticationError(Exception):
 
 
 def resolve_passphrase():
-    """Return the passphrase from the environment, else prompt for it."""
+    """Return the passphrase from .env or the environment, else prompt for it.
+
+    A real environment variable wins over .env (load_dotenv uses
+    override=False), so CI/shell exports still take precedence.
+    """
+    if load_dotenv is not None:
+        load_dotenv(_ENV_FILE, override=False)
+
     passphrase = os.environ.get(PASSPHRASE_ENV_VAR)
     if passphrase:
         return passphrase
