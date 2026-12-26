@@ -1,16 +1,16 @@
 import shutil
 import os
 from pathlib import Path
-from encrypter import Encrypter
+from encrypter import Encrypter, resolve_passphrase
 
 
 class FileHandler:
-    def __init__(self, carrier_file, directory_to_encrypt='', extensions='.py'):
+    def __init__(self, carrier_file, directory_to_encrypt='', extensions='.py', passphrase=None):
         self.source_file = carrier_file
         self.copy_of_file = ''
         self.size_byte_len = 32
         self.dir_to_encrypt = directory_to_encrypt
-        self.encrypter = Encrypter(b"5A44555D9D8BB7ADB345243351BABT56")
+        self.encrypter = Encrypter(passphrase if passphrase is not None else resolve_passphrase())
         self.file_extensions = extensions.split(',')
 
     def create_carrier_copy(self):

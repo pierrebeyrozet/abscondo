@@ -1,22 +1,107 @@
+import hashlib
+import os
+import struct
+from getpass import getpass
+
 from Crypto.Cipher import AES
-from Crypto.Random import get_random_bytes
-from Crypto.Util.Padding import pad, unpad
+
+# --- Container format (version 1) ---------------------------------------
+#   off  size  field
+#   0    4     magic      b'ABSC'
+#   4    1     version    0x01
+#   5    16    salt       (scrypt)
+#   21   12    nonce      (GCM)
+#   33   4     ct_len     (big-endian uint32)
+#   37   N     ciphertext
+#   37+N 16    GCM tag
+#
+# The header (magic..ct_len) is fed to GCM as associated data, so tampering
+# with it is detected too.
+MAGIC = b'ABSC'
+VERSION = 1
+SALT_LEN = 16
+NONCE_LEN = 12
+TAG_LEN = 16
+HEADER_LEN = 4 + 1 + SALT_LEN + NONCE_LEN + 4  # 37
+
+# scrypt parameters: N=2**14, r=8, p=1 (~16 MiB, ~0.1s). Interactive-grade.
+SCRYPT_N = 2 ** 14
+SCRYPT_R = 8
+SCRYPT_P = 1
+SCRYPT_DKLEN = 32
+SCRYPT_MAXMEM = 64 * 1024 * 1024
+
+PASSPHRASE_ENV_VAR = 'ABSCONDO_PASSPHRASE'
+
+
+class AuthenticationError(Exception):
+    """Raised when a container fails its integrity/authenticity checks."""
+
+
+def resolve_passphrase():
+    """Return the passphrase from the environment, else prompt for it."""
+    passphrase = os.environ.get(PASSPHRASE_ENV_VAR)
+    if passphrase:
+        return passphrase
+    return getpass('Passphrase: ')
+
+
+def _derive_key(passphrase: str, salt: bytes) -> bytes:
+    return hashlib.scrypt(
+        passphrase.encode('utf-8'),
+        salt=salt,
+        n=SCRYPT_N,
+        r=SCRYPT_R,
+        p=SCRYPT_P,
+        maxmem=SCRYPT_MAXMEM,
+        dklen=SCRYPT_DKLEN,
+    )
 
 
 class Encrypter:
-    def __init__(self, key):
-        self.key = key
+    def __init__(self, passphrase):
+        self.passphrase = passphrase
 
-    def encrypt(self, payload):
-        iv = get_random_bytes(AES.block_size)
-        cipher = AES.new(self.key, AES.MODE_CBC, iv)
-        padded_data = pad(payload, AES.block_size)
-        ciphertext = cipher.encrypt(padded_data)
-        return iv + ciphertext
+    def encrypt(self, payload: bytes) -> bytes:
+        salt = os.urandom(SALT_LEN)
+        nonce = os.urandom(NONCE_LEN)
+        key = _derive_key(self.passphrase, salt)
 
-    def decrypt(self, payload):
-        iv = payload[:AES.block_size]
-        ciphertext = payload[AES.block_size:]
-        cipher = AES.new(self.key, AES.MODE_CBC, iv)
-        decrypted = cipher.decrypt(ciphertext)
-        return unpad(decrypted, AES.block_size)
+        header = MAGIC + bytes([VERSION]) + salt + nonce + struct.pack('>I', len(payload))
+
+        cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
+        cipher.update(header)
+        ciphertext, tag = cipher.encrypt_and_digest(payload)
+        return header + ciphertext + tag
+
+    def decrypt(self, container: bytes) -> bytes:
+        if len(container) < HEADER_LEN + TAG_LEN:
+            raise AuthenticationError('container is truncated')
+
+        if container[:4] != MAGIC:
+            raise AuthenticationError('bad magic (not an abscondo container)')
+
+        version = container[4]
+        if version != VERSION:
+            raise AuthenticationError(f'unsupported container version {version}')
+
+        salt = container[5:5 + SALT_LEN]
+        nonce_start = 5 + SALT_LEN
+        nonce = container[nonce_start:nonce_start + NONCE_LEN]
+        len_start = nonce_start + NONCE_LEN
+        (ct_len,) = struct.unpack('>I', container[len_start:len_start + 4])
+
+        header = container[:HEADER_LEN]
+        body = container[HEADER_LEN:]
+        if len(body) != ct_len + TAG_LEN:
+            raise AuthenticationError('container length mismatch')
+
+        ciphertext, tag = body[:ct_len], body[ct_len:]
+        key = _derive_key(self.passphrase, salt)
+
+        cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
+        cipher.update(header)
+        try:
+            return cipher.decrypt_and_verify(ciphertext, tag)
+        except ValueError as exc:
+            raise AuthenticationError('wrong passphrase or corrupted container') from exc
